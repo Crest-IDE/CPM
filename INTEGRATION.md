@@ -92,9 +92,11 @@ symlink/alias, and keep legacy commands. With the shell version:
   installs keep working).
 - Its flagged issue ("ext commands must not require XBPS backend") is
   already fixed by the shell rewrite.
-- Future `crest submit/yank/status` (IssueOps) should be added as new
-  `commands/*.sh` files (e.g. `commands/submit.sh`) calling new
-  `lib/issueops.sh` helpers — deliberately **not** implemented now.
+- `cpm ext package` / `cpm ext publish` (deterministic `.cpm` build +
+  registry payload generation, `--submit`/`--watch` via `gh`) are now
+  implemented in this repo's `lib/extension.sh`. Crest-CLI should vendor
+  this tree as-is and add its IssueOps/editor commands on top without
+  duplicating the build logic.
 
 ## 4. Crest-IDE app rootfs (no change required)
 

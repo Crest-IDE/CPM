@@ -34,7 +34,8 @@ required in Crest-Packages / Crest-Tools / Crest-CLI.
 
 Dependencies are only POSIX utilities (`awk`, `sed`, `tr`, `cat`,
 `mkdir`, `rm`, `cp`, `mv`, `dirname`, `readlink`). `jq` is optional and
-used opportunistically when reading extension manifests.
+used opportunistically when reading extension manifests. The
+`ext package` / `ext publish` subcommands additionally require `python3`.
 
 ## 📦 Installation
 
@@ -108,12 +109,24 @@ accepted. Writes are atomic (temp file + rename).
 | Command | Description |
 | :--- | :--- |
 | `cpm ext list` | List extensions in `~/.crestcode/extensions/` |
-| `cpm ext new <id> [-n <name>]` | Scaffold `<id>/extension.json` + `index.js` |
+| `cpm ext new <id> [-n <name>]` | Scaffold `<id>/extension.json` + `index.js` (+ `.crest-registry.json` metadata template) |
 | `cpm ext remove <id>` | Remove an extension directory |
+| `cpm ext package [DIR] [-o <file.cpm>]` | Validate the manifest and build a deterministic `.cpm` (nested `extension/` layout) |
+| `cpm ext publish [DIR] [options]` | Build the registry submission payload; `--dry-run` (default) prints it, `--submit` creates the `[publish]` issue via `gh`, `--watch` also waits for the validation bot comment |
 
 ```bash
-cpm ext new theme-dracula -n "Dracula Theme"
+cpm ext new acme.my-theme -n "My Theme"
+# edit extension.json (capabilities, contributes, ...) and .crest-registry.json
+cpm ext package acme.my-theme            # -> acme.my-theme-0.1.0.cpm (+ sha256/size)
+cpm ext publish acme.my-theme --license MIT \
+    --repo-url https://github.com/acme/my-theme --submit --watch
 ```
+
+`ext package`/`ext publish` additionally require `python3` (JSON handling +
+deterministic ZIP writing); `--submit` requires an authenticated `gh` CLI.
+Publishing is still maintainer-gated: submitting the issue only starts
+validation — a maintainer dispatches the registry PR and merges it
+(see Extensions-Registry CONTRIBUTING.md).
 
 Extension ids containing `/` (or `.`/`..`) are rejected.
 

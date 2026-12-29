@@ -5,7 +5,7 @@
 # rust-baseline); exit codes are reliable (non-zero on failure).
 set -u
 
-VERSION="0.1.1"
+VERSION="0.2.0"
 NO_BANNER=0
 
 # --- Locate library directory relative to this script (symlink-safe) ---
@@ -184,6 +184,8 @@ if [ "$cpm_cmd" = help ]; then
                     list) cmd_ext_list_usage ;;
                     new) cmd_ext_new_usage ;;
                     remove) cmd_ext_remove_usage ;;
+                    package) cmd_ext_package_usage ;;
+                    publish) cmd_ext_publish_usage ;;
                     *) printf "error: unrecognized subcommand '%s'\n\nUsage: cpm ext <COMMAND>\n" "$2" >&2; exit 2 ;;
                 esac
             else

@@ -21,7 +21,7 @@ _harness_tmp=$(mktemp -d)
 TOOLBIN="$_harness_tmp/toolbin"
 TOOLBIN_NOJQ="$_harness_tmp/toolbin-nojq"
 mkdir -p "$TOOLBIN" "$TOOLBIN_NOJQ"
-for _t in sh awk sed tr cat mkdir rm cp mv dirname readlink jq; do
+for _t in sh awk sed tr cat mkdir rm cp mv dirname readlink jq python3 sha256sum; do
     _p=$(command -v "$_t" 2>/dev/null || true)
     [ -n "$_p" ] && ln -s "$_p" "$TOOLBIN/$_t"
 done
@@ -158,7 +158,7 @@ t02_version_help() {
     setup_sb
     run_cpm_path "$TOOLBIN" --version
     a_rc 0
-    a_eq "cpm 0.1.1" "$(cat "$SB/out")" "--version output"
+    a_eq "cpm 0.2.0" "$(cat "$SB/out")" "--version output"
     run_cpm_path "$TOOLBIN" --help
     a_rc 0
     a_out "Usage: cpm"
@@ -877,7 +877,7 @@ t36_direct_and_symlink() {
         "$CPM_BIN" --version >"$SB/out" 2>"$SB/err"
         RC=$?
         a_rc 0
-        a_eq "cpm 0.1.1" "$(cat "$SB/out")" "direct --version"
+        a_eq "cpm 0.2.0" "$(cat "$SB/out")" "direct --version"
         ln -s "$CPM_BIN" "$SB/mycpm"
         PATH="$TOOLBIN" HOME="$HOME" "$SB/mycpm" config path >"$SB/out" 2>"$SB/err"
         RC=$?
@@ -931,6 +931,81 @@ EOF
     t_end
 }
 
+t39_ext_package() {
+    t_begin "ext package: deterministic .cpm with nested extension/ layout"
+    setup_sb
+    run_cpm_path "$TOOLBIN" ext new foo -n "Foo Ext"
+    a_rc 0
+    a_exists "$HOME/.crestcode/extensions/foo/.crest-registry.json"
+    _dir="$HOME/.crestcode/extensions/foo"
+    run_cpm_path "$TOOLBIN" ext package "$_dir" -o "$SB/foo.cpm"
+    a_rc 0
+    a_exists "$SB/foo.cpm"
+    a_out "sha256: "
+    python3 - "$SB/foo.cpm" <<'PYEOF'
+import json, sys, zipfile
+zf = zipfile.ZipFile(sys.argv[1])
+names = zf.namelist()
+assert names == ["extension/extension.json", "extension/index.js"], names
+m = json.loads(zf.read("extension/extension.json"))
+assert m["schemaVersion"] == 1 and m["id"] == "foo" and m["capabilities"] == [], m
+PYEOF
+    a_eq 0 $? "zip structure check"
+    run_cpm_path "$TOOLBIN" ext package "$_dir" -o "$SB/foo2.cpm"
+    a_rc 0
+    _s1=$(sha256sum -- "$SB/foo.cpm" | awk '{print $1}')
+    _s2=$(sha256sum -- "$SB/foo2.cpm" | awk '{print $1}')
+    a_eq "$_s1" "$_s2" "package is deterministic"
+    teardown_sb
+    t_end
+}
+
+t40_ext_publish_dryrun() {
+    t_begin "ext publish --dry-run: sentinel payload, download URL, license required"
+    setup_sb
+    run_cpm_path "$TOOLBIN" ext new foo -n "Foo Ext"
+    a_rc 0
+    _dir="$HOME/.crestcode/extensions/foo"
+    run_cpm_path "$TOOLBIN" ext publish "$_dir" --license MIT \
+        --repo-url https://github.com/acme/foo --out "$SB/foo-0.1.0.cpm" --dry-run
+    a_rc 0
+    a_out "crest-publish:v1"
+    a_out '"downloadUrl": "https://github.com/acme/foo/releases/download/v0.1.0/foo-0.1.0.cpm"'
+    a_out '"publisher": "foo"'
+    a_out "canonical_sha256: "
+    run_cpm_path "$TOOLBIN" ext publish "$_dir" \
+        --repo-url https://github.com/acme/foo --out "$SB/foo.cpm" --dry-run
+    a_rc 1
+    a_err "missing license"
+    teardown_sb
+    t_end
+}
+
+t41_ext_publish_submit_fake_gh() {
+    t_begin "ext publish --submit: creates [publish] issue via gh"
+    setup_sb
+    run_cpm_path "$TOOLBIN" ext new foo -n "Foo Ext"
+    a_rc 0
+    cat > "$FAKEBIN/gh" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_LOG"
+case "$1" in
+    auth) exit 0 ;;
+    issue) printf 'https://github.com/Crest-IDE/Extensions-Registry/issues/99\n' ;;
+esac
+exit 0
+EOF
+    chmod +x "$FAKEBIN/gh"
+    run_cpm ext publish "$HOME/.crestcode/extensions/foo" --license MIT \
+        --repo-url https://github.com/acme/foo --out "$SB/foo.cpm" --submit
+    a_rc 0
+    a_out "issues/99"
+    a_log "issue create"
+    a_log "[publish] foo"
+    teardown_sb
+    t_end
+}
+
 # ---------------------------------------------------------------- main
 
 printf '%s\n' "CPM regression tests (shell: $TEST_SHELL)"
@@ -975,6 +1050,9 @@ t35_cluster_flags
 t36_direct_and_symlink
 t37_install_failure_real
 t38_login_space_escaping
+t39_ext_package
+t40_ext_publish_dryrun
+t41_ext_publish_submit_fake_gh
 
 printf '%s\n' "----------------------------------------"
 printf '%d tests, %d passed, %d failed\n' "$N" "$PASS" "$FAIL"
