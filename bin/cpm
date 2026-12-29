@@ -1,0 +1,272 @@
+#!/bin/sh
+# cpm - Crest-IDE Package Manager (POSIX shell implementation)
+# XBPS frontend & extension manager for Void Linux / Crest-IDE.
+# CLI-compatible with the Rust implementation (see src/ at tag
+# rust-baseline); exit codes are reliable (non-zero on failure).
+set -u
+
+VERSION="0.1.1"
+NO_BANNER=0
+
+# --- Locate library directory relative to this script (symlink-safe) ---
+_cpm_self=$0
+case "$_cpm_self" in
+    */*) ;;
+    *) _cpm_self=$(command -v "$_cpm_self" 2>/dev/null || printf '%s' "$_cpm_self") ;;
+esac
+while [ -L "$_cpm_self" ]; do
+    _cpm_target=$(readlink "$_cpm_self" 2>/dev/null) || break
+    case "$_cpm_target" in
+        /*) _cpm_self=$_cpm_target ;;
+        *) _cpm_self="$(dirname -- "$_cpm_self")/$_cpm_target" ;;
+    esac
+done
+_cpm_bindir=$(dirname -- "$_cpm_self")
+CPM_ROOT=$(dirname -- "$_cpm_bindir")
+
+# shellcheck disable=SC1090
+. "$CPM_ROOT/lib/core.sh"
+. "$CPM_ROOT/lib/ui.sh"
+. "$CPM_ROOT/lib/config.sh"
+. "$CPM_ROOT/lib/backend.sh"
+. "$CPM_ROOT/lib/package.sh"
+. "$CPM_ROOT/lib/extension.sh"
+. "$CPM_ROOT/commands/install.sh"
+. "$CPM_ROOT/commands/remove.sh"
+. "$CPM_ROOT/commands/update.sh"
+. "$CPM_ROOT/commands/upgrade.sh"
+. "$CPM_ROOT/commands/search.sh"
+. "$CPM_ROOT/commands/list.sh"
+. "$CPM_ROOT/commands/ext.sh"
+. "$CPM_ROOT/commands/config.sh"
+
+trap '_cpm_tmp_cleanup' 0
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+main_usage() {
+    cat <<EOF
+Crest-IDE Package Manager - Modern XBPS frontend & Extension Manager
+
+A high-performance package manager for Void Linux & Crest-IDE with APT-style syntax, beautiful tables, and extension management.
+CPM (Crest-IDE Package Manager) version $VERSION
+
+Usage: cpm [OPTIONS] <COMMAND>
+
+Options:
+      --no-banner  Suppress banner output
+  -h, --help       Print help
+  -V, --version    Print version
+
+Commands:
+  install  Install packages (apt-style syntax, wraps xbps-install)
+  remove   Remove packages (apt-style syntax, wraps xbps-remove)
+  update   Update package indexes (wraps xbps-install -S)
+  upgrade  Upgrade installed packages (wraps xbps-install -u)
+  search   Search for packages with pretty output (wraps xbps-query -Rs)
+  list     List installed packages (wraps xbps-query -l)
+  ext      Manage Crest-IDE extensions
+  config   Manage CPM configuration settings
+  help     Print this message or the help of the given subcommand(s)
+EOF
+}
+
+main_usage_error() {
+    printf "error: '%s' requires a subcommand but one was not provided\n\n" "cpm" >&2
+    main_usage >&2
+    exit 2
+}
+
+# _prescan_help <command> <args...> : prints subcommand help and exits 0
+# when a help flag appears before any `--` (mirrors clap: help is handled
+# before config loading and before the banner).
+_prescan_help() {
+    _ps_cmd=$1; shift
+    for _a in "$@"; do
+        case "$_a" in
+            --) break ;;
+            -h|--help)
+                case "$_ps_cmd" in
+                    install) cmd_install_usage ;;
+                    remove) cmd_remove_usage ;;
+                    update) cmd_update_usage ;;
+                    upgrade) cmd_upgrade_usage ;;
+                    search) cmd_search_usage ;;
+                    list) cmd_list_usage ;;
+                    ext) cmd_ext_usage ;;
+                    config) cmd_config_usage ;;
+                    *) main_usage ;;
+                esac
+                exit 0
+                ;;
+            -?*)
+                case "$_a" in
+                    --*) ;;
+                    -*)
+                        _rest=${_a#-}
+                        while [ -n "$_rest" ]; do
+                            _tail=${_rest#?}
+                            if [ "$_tail" = "$_rest" ]; then _ch=$_rest; else _ch=${_rest%"$_tail"}; fi
+                            if [ "$_ch" = h ]; then
+                                case "$_ps_cmd" in
+                                    install) cmd_install_usage ;;
+                                    remove) cmd_remove_usage ;;
+                                    update) cmd_update_usage ;;
+                                    upgrade) cmd_upgrade_usage ;;
+                                    search) cmd_search_usage ;;
+                                    list) cmd_list_usage ;;
+                                    ext) cmd_ext_usage ;;
+                                    config) cmd_config_usage ;;
+                                    *) main_usage ;;
+                                esac
+                                exit 0
+                            fi
+                            _rest=$_tail
+                        done
+                        ;;
+                esac
+                ;;
+        esac
+    done
+    return 0
+}
+
+# _prescan_no_banner <args...> : global --no-banner may appear anywhere
+# (before `--`); it must be known before the banner is printed.
+_prescan_no_banner() {
+    for _a in "$@"; do
+        case "$_a" in
+            --) break ;;
+            --no-banner) NO_BANNER=1 ;;
+        esac
+    done
+}
+
+# --- Top-level parse ----------------------------------------------------
+if [ $# -eq 0 ]; then
+    main_usage_error
+fi
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --no-banner) NO_BANNER=1; shift ;;
+        -h|--help) main_usage; exit 0 ;;
+        -V|--version) printf 'cpm %s\n' "$VERSION"; exit 0 ;;
+        --) shift; break ;;
+        -*)
+            printf "error: unexpected argument '%s' found\n\nUsage: cpm [OPTIONS] <COMMAND>\n\nFor more information, try '--help'.\n" "$1" >&2
+            exit 2 ;;
+        *) break ;;
+    esac
+done
+
+if [ $# -eq 0 ]; then
+    main_usage_error
+fi
+
+cpm_cmd=$1; shift
+
+if [ "$cpm_cmd" = help ]; then
+    if [ $# -eq 0 ]; then
+        main_usage
+        exit 0
+    fi
+    case "$1" in
+        install) cmd_install_usage ;;
+        remove) cmd_remove_usage ;;
+        update) cmd_update_usage ;;
+        upgrade) cmd_upgrade_usage ;;
+        search) cmd_search_usage ;;
+        list) cmd_list_usage ;;
+        ext)
+            if [ $# -ge 2 ]; then
+                case "$2" in
+                    list) cmd_ext_list_usage ;;
+                    new) cmd_ext_new_usage ;;
+                    remove) cmd_ext_remove_usage ;;
+                    *) printf "error: unrecognized subcommand '%s'\n\nUsage: cpm ext <COMMAND>\n" "$2" >&2; exit 2 ;;
+                esac
+            else
+                cmd_ext_usage
+            fi ;;
+        config)
+            if [ $# -ge 2 ]; then
+                case "$2" in
+                    list) cmd_config_list_usage ;;
+                    get) cmd_config_get_usage ;;
+                    set) cmd_config_set_usage ;;
+                    path) cmd_config_path_usage ;;
+                    reset) cmd_config_reset_usage ;;
+                    *) printf "error: unrecognized subcommand '%s'\n\nUsage: cpm config <COMMAND>\n" "$2" >&2; exit 2 ;;
+                esac
+            else
+                cmd_config_usage
+            fi ;;
+        *) printf "error: unrecognized subcommand '%s'\n\nUsage: cpm [OPTIONS] <COMMAND>\n\nFor more information, try '--help'.\n" "$1" >&2; exit 2 ;;
+    esac
+    exit 0
+fi
+
+case "$cpm_cmd" in
+    install|remove|update|upgrade|search|list|ext|config) ;;
+    *)
+        printf "error: unrecognized subcommand '%s'\n\nUsage: cpm [OPTIONS] <COMMAND>\n\nFor more information, try '--help'.\n" "$cpm_cmd" >&2
+        exit 2 ;;
+esac
+
+_prescan_help "$cpm_cmd" "$@"
+_prescan_no_banner "$@"
+
+config_load
+
+UI_COLOR=0
+UI_COLOR_ERR=0
+if [ "$CFG_COLOR" = true ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then
+    if [ -t 1 ]; then UI_COLOR=1; fi
+    if [ -t 2 ]; then UI_COLOR_ERR=1; fi
+fi
+
+if [ "$CFG_SHOW_BANNER" = true ] && [ "$NO_BANNER" != 1 ]; then
+    print_banner
+fi
+
+case "$cpm_cmd" in
+    config)
+        cmd_config "$@"
+        exit $?
+        ;;
+    ext)
+        cmd_ext "$@"
+        exit $?
+        ;;
+    install)
+        backend_detect || exit 1
+        cmd_install "$@"
+        exit $?
+        ;;
+    remove)
+        backend_detect || exit 1
+        cmd_remove "$@"
+        exit $?
+        ;;
+    update)
+        backend_detect || exit 1
+        cmd_update "$@"
+        exit $?
+        ;;
+    upgrade)
+        backend_detect || exit 1
+        cmd_upgrade "$@"
+        exit $?
+        ;;
+    search)
+        backend_detect || exit 1
+        cmd_search "$@"
+        exit $?
+        ;;
+    list)
+        backend_detect || exit 1
+        cmd_list "$@"
+        exit $?
+        ;;
+esac

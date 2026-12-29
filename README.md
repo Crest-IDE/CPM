@@ -1,48 +1,64 @@
 # CPM (Crest-IDE Package Manager)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Language: Rust](https://img.shields.io/badge/language-Rust_2024-orange.svg)](https://www.rust-lang.org/)
-[![Ecosystem: Crest-IDE](https://img.shields.io/badge/ecosystem-Crest--IDE-purple.svg)](https://github.com/heySaish/Crest-Tools)
+[![Language: POSIX shell](https://img.shields.io/badge/language-POSIX%20sh-blue.svg)](#)
+[![Ecosystem: Crest-IDE](https://img.shields.io/badge/ecosystem-Crest--IDE-purple.svg)](https://github.com/Crest-IDE/CPM)
 
-**CPM** is a high-performance CLI tool built with Rust for Void Linux & Crest-IDE environments. It provides an intuitive APT-style frontend wrapper over Void's native `xbps` package manager alongside a dedicated extension manager for the Crest-IDE Android editor.
+**CPM** is the package manager for Void Linux & Crest-IDE environments. It
+provides an APT-style frontend over Void's native `xbps` tools alongside a
+local extension manager for the Crest-IDE Android editor.
+
+This repository contains the **POSIX shell implementation** (`#!/bin/sh`,
+no build step, no Rust/Cargo at runtime). The historical Rust
+implementation is preserved in [`src/`](src/) and at git tag
+`rust-baseline` as a rollback/reference baseline; it is not built or used
+by the shell version. See [MIGRATION.md](MIGRATION.md) for the full
+migration report and [INTEGRATION.md](INTEGRATION.md) for the changes
+required in Crest-Packages / Crest-Tools / Crest-CLI.
 
 ---
 
 ## ⚡ Features
 
-- **Modern CLI UX**: Rich terminal output with colorful status badges, spinners (`indicatif`), and clean structured tables (`comfy-table`).
-- **APT-style Syntax**: Friendly, familiar commands (`cpm install`, `cpm remove`, `cpm update`, `cpm upgrade`) wrapping Void's `xbps`.
-- **Simulation Mode**: Run dry-runs (`--simulate` / `-s`) before modifying system packages.
-- **Crest-IDE Extension Manager**: Create, list, inspect, and remove extensions for Crest-IDE (`~/.crestcode/extensions/`).
+- **APT-style syntax**: `cpm install`, `cpm remove`, `cpm update`,
+  `cpm upgrade` wrapping Void's `xbps`.
+- **Simulation mode**: dry-runs (`--simulate` / `-s`) before modifying
+  system packages, with a download/disk-size preview.
+- **Three backends**, auto-detected in this order:
+  1. native `xbps-install` in `PATH` (inside Void Linux),
+  2. `~/login-void.sh` (Termux → Void rootfs wrapper),
+  3. `proot-distro login void`.
+- **Crest-IDE extension manager**: list / create / remove extensions in
+  `~/.crestcode/extensions/` (works without any XBPS backend).
+- **Persistent config** in `~/.config/cpm/config` (`key=value`, see below).
 
----
+Dependencies are only POSIX utilities (`awk`, `sed`, `tr`, `cat`,
+`mkdir`, `rm`, `cp`, `mv`, `dirname`, `readlink`). `jq` is optional and
+used opportunistically when reading extension manifests.
 
-## 🚀 Installation & Building
+## 📦 Installation
 
-Since CPM is written in Rust, building from source is simple:
-
-```bash
-# Navigate to the package directory
-cd packages/cpm
-
-# Build release binary
-cargo build --release
-
-# The compiled binary will be at:
-# target/release/cpm
-```
-
-To install it into your local `$PATH` (e.g. `~/.local/bin` or `/usr/local/bin`):
+No compilation is needed. Put `bin/cpm` on your `PATH` together with the
+`lib/` and `commands/` directories (keep them next to each other):
 
 ```bash
-cargo install --path .
+cp -r bin lib commands /path/on/your/PATH/cpm-tree/   # e.g. /usr/local/lib/cpm
+ln -s /usr/local/lib/cpm/bin/cpm /usr/local/bin/cpm
 ```
 
----
+or simply clone the repo and symlink:
 
-## 📖 Usage Guide
+```bash
+git clone https://github.com/Crest-IDE/CPM.git
+ln -s "$PWD/CPM/bin/cpm" ~/.local/bin/cpm
+```
 
-### 1. Package Management (`xbps` wrapper)
+`cpm` resolves its library directory relative to the script location
+(following symlinks), so a symlinked `cpm` on `PATH` works.
+
+## 📖 Usage
+
+### Package management (`xbps` wrapper)
 
 | Command | Equivalent `xbps` | Description |
 | :--- | :--- | :--- |
@@ -53,86 +69,85 @@ cargo install --path .
 | `cpm search <query>` | `xbps-query -Rs <query>` | Searches available packages |
 | `cpm list` | `xbps-query -l` | Lists all installed packages |
 
-#### Options:
-- `--simulate` / `-s`: Preview package operations without executing changes.
-  ```bash
-  cpm install git curl -s
-  ```
+Options for `install` / `remove` / `upgrade`:
+`-s`/`--simulate` preview only, `-y`/`--yes` skip confirmation.
+`--no-banner` (global) suppresses the banner on any command, `-h`/`--help`
+and `-V`/`--version` work as usual.
 
----
+```bash
+cpm install git curl -s     # simulate
+cpm --no-banner install git
+```
 
-### 2. Configuration Settings (`cpm config`)
+Failures exit non-zero (the `xbps` exit status is propagated; usage
+errors exit `2`), so `cpm` is safe to use in scripts.
 
-CPM stores persistent settings in `~/.config/cpm/config.toml`.
+### Configuration (`cpm config`)
+
+Settings live in `~/.config/cpm/config` as simple `key=value` lines
+(override with `$CPM_CONFIG`). A legacy TOML file
+(`~/.config/cpm/config.toml`, or `$CPM_CONFIG` pointing at a TOML file)
+is migrated automatically on first use: the original is backed up to
+`<file>.bak` first and is never modified until the converted file has
+been written successfully.
 
 | Command | Description |
 | :--- | :--- |
-| `cpm config list` | Displays all configuration keys and current values |
-| `cpm config get [key]` | Retrieves value of a specific setting |
-| `cpm config set <key> <value>` | Updates a setting (`true`/`false`, `yes`/`no`, `1`/`0`) |
-| `cpm config path` | Prints full path to the configuration file |
-| `cpm config reset` | Resets all settings to default values |
+| `cpm config list` | Show all settings, defaults and the config path |
+| `cpm config get [key]` | Print one value (no key = full list) |
+| `cpm config set <key> <value>` | Set a boolean (`true/false`, `yes/no`, `1/0`) |
+| `cpm config path` | Print the active config file path |
+| `cpm config reset` | Restore defaults |
 
-#### Available Options:
-- `show_banner`: Enable/disable ASCII banner on execution (default: `true`).
-  ```bash
-  cpm config set show_banner false
-  ```
-- `auto_yes`: Automatically confirm all interactive prompts (default: `false`).
-- `color`: Enable/disable colorized terminal styling (default: `true`).
-- `show_hints`: Enable/disable helpful hints (default: `true`).
+Keys: `show_banner` (true), `auto_yes` (false), `color` (true),
+`show_hints` (true); aliases `banner`, `yes`, `colors`, `hints` are
+accepted. Writes are atomic (temp file + rename).
 
-You can also bypass the banner on single commands via `--no-banner`:
-```bash
-cpm --no-banner install curl
-```
-
----
-
-### 3. Crest-IDE Extension Management
-
-CPM manages extensions installed inside `~/.crestcode/extensions/`.
+### Extensions (`cpm ext`)
 
 | Command | Description |
 | :--- | :--- |
-| `cpm ext list` | Lists all installed Crest-IDE extensions |
-| `cpm ext new <id> [name]` | Scaffolds a new extension directory with `manifest.json` & `index.js` |
-| `cpm ext remove <id>` | Removes an installed extension by ID |
+| `cpm ext list` | List extensions in `~/.crestcode/extensions/` |
+| `cpm ext new <id> [-n <name>]` | Scaffold `<id>/extension.json` + `index.js` |
+| `cpm ext remove <id>` | Remove an extension directory |
 
-#### Example: Creating a new extension
 ```bash
-cpm ext new theme-dracula "Dracula Theme"
+cpm ext new theme-dracula -n "Dracula Theme"
 ```
 
----
+Extension ids containing `/` (or `.`/`..`) are rejected.
 
-## 📂 Project Structure
+## 🧪 Testing
+
+The regression suite uses fake `xbps-*` executables and needs no Void
+system. Run it under any POSIX shell (dash recommended):
+
+```bash
+sh tests/run-tests.sh dash
+sh tests/run-tests.sh bash
+```
+
+It covers backend detection (native / login-void / proot), dry-run
+parsing, confirmation, simulation, failure exit codes, config migration,
+extension lifecycle, missing dependencies, and paths/arguments with
+spaces. 38 tests.
+
+## 📂 Project structure
 
 ```text
-packages/cpm/
-├── Cargo.toml          # Rust package manifest & dependencies
-├── Cargo.lock          # Dependency lockfile
-├── LICENSE             # Apache 2.0 License
-├── README.md           # Documentation
-└── src/
-    ├── main.rs         # CLI entry point (Clap CLI parser)
-    ├── backend.rs      # XBPS execution wrapper logic
-    ├── config.rs       # Configuration loader & manager
-    ├── ui.rs           # Formatting, colored indicators & tables
-    └── commands/
-        ├── mod.rs
-        ├── install.rs
-        ├── remove.rs
-        ├── update.rs
-        ├── upgrade.rs
-        ├── search.rs
-        ├── list.rs
-        └── extension.rs # Crest-IDE extension lifecycle
+bin/cpm                  entry point (parsing, banner, dispatch)
+lib/core.sh              temp workspace, string utilities
+lib/ui.sh                banner, colored messages, tables, sizes
+lib/config.sh            key=value config + TOML migration
+lib/backend.sh           XBPS detection/execution + output parsing
+lib/package.sh           install/remove/update/upgrade/search/list logic
+lib/extension.sh         extension list/new/remove + manifest parsing
+commands/*.sh            per-command argument parsing (install, ...)
+tests/run-tests.sh       regression suite
+tests/fake/              fake xbps-*/proot-distro/login-void.sh
+src/                     historical Rust implementation (rust-baseline)
 ```
-
----
 
 ## 📜 License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
-You may obtain a copy of the License at [http://www.apache.org/licenses/LICENSE-2.0](http://www.apache.org/licenses/LICENSE-2.0).
+Apache-2.0 — see [LICENSE](LICENSE) (Copyright 2026 Crest-IDE Team).
